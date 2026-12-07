@@ -1,3 +1,4 @@
+import { initInfo } from './provider-test-utils.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MilonWalletProvider, ProviderEvent } from '../src/provider.js';
@@ -6,7 +7,7 @@ import type { WalletRequestMessage } from '../src/protocol.js';
 function createProvider(): MilonWalletProvider {
   return new MilonWalletProvider({
     walletUrl: 'https://wallet.example/iframe',
-    network: 'testnet',
+    networks: ['testnet'],
     app: { title: 'Demo dapp' },
   });
 }
@@ -22,9 +23,7 @@ function sentMessages(iframe: HTMLIFrameElement): WalletRequestMessage[] {
 function dispatchWalletResponse(
   iframe: HTMLIFrameElement,
   requestId: string,
-  payload:
-    | { result: unknown }
-    | { error: { code: string; message: string } },
+  payload: { result: unknown } | { error: { code: string; message: string } },
 ): void {
   window.dispatchEvent(
     new MessageEvent('message', {
@@ -33,7 +32,7 @@ function dispatchWalletResponse(
       data: {
         channel: 'milon-wallet',
         version: 1,
-        target: 'milon-web3-sdk',
+        target: 'dapp',
         kind: 'response',
         requestId,
         ...payload,
@@ -42,10 +41,7 @@ function dispatchWalletResponse(
   );
 }
 
-function dispatchWalletEvent(
-  iframe: HTMLIFrameElement,
-  event: string,
-): void {
+function dispatchWalletEvent(iframe: HTMLIFrameElement, event: string): void {
   window.dispatchEvent(
     new MessageEvent('message', {
       origin: 'https://wallet.example',
@@ -53,7 +49,7 @@ function dispatchWalletEvent(
       data: {
         channel: 'milon-wallet',
         version: 1,
-        target: 'milon-web3-sdk',
+        target: 'dapp',
         kind: 'event',
         event,
         data: {},
@@ -86,7 +82,7 @@ describe('MilonWalletProvider initialization', () => {
 
       expect(messages[0]).toMatchObject({
         method: 'INIT',
-        params: { app: { title: 'Demo dapp', icon: 'http://localhost:3000/dapp-icon.svg' } },
+        params: { app: { title: 'Demo dapp', icon: 'https://localhost:3000/dapp-icon.svg' } },
       });
       provider.destroy();
     } finally {
@@ -104,7 +100,7 @@ describe('MilonWalletProvider initialization', () => {
     expect(messages.map((message) => message.method)).toEqual(['INIT']);
     expect(messages[0]).toMatchObject({
       params: {
-        network: ['testnet'],
+        networks: ['testnet'],
       },
     });
     expect(provider.ready).toBe(false);
@@ -116,14 +112,14 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages[0]!.requestId,
-          result: { network: 'testnet', account: null },
+          result: { ...initInfo },
         },
       }),
     );
-    await expect(provider.init()).resolves.toEqual({ network: 'testnet', account: null });
+    await expect(provider.init()).resolves.toEqual({ ...initInfo });
     expect(provider.ready).toBe(true);
     provider.destroy();
   });
@@ -150,12 +146,11 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages[0]!.requestId,
           result: {
-            network: 'testnet',
-            account: null,
+            ...initInfo,
             storageAccess: 'required',
           },
         },
@@ -166,8 +161,7 @@ describe('MilonWalletProvider initialization', () => {
       storageAccess: 'required',
     });
     expect(initListener).toHaveBeenCalledWith({
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     expect(provider.getStatus()).toEqual({
@@ -178,8 +172,7 @@ describe('MilonWalletProvider initialization', () => {
     const lateListener = vi.fn();
     provider.on(ProviderEvent.INIT, lateListener);
     expect(lateListener).toHaveBeenCalledWith({
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
 
@@ -189,7 +182,7 @@ describe('MilonWalletProvider initialization', () => {
   it('keeps the configured color mode in INIT as the DApp default', async () => {
     const provider = new MilonWalletProvider({
       walletUrl: 'https://wallet.example/iframe',
-      network: 'testnet',
+      networks: ['testnet'],
       app: { title: 'Demo dapp' },
       colorMode: 'dark',
     });
@@ -222,10 +215,10 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages[0]!.requestId,
-          result: { network: 'testnet', account: null },
+          result: { ...initInfo },
         },
       }),
     );
@@ -245,7 +238,7 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages[1]!.requestId,
           result: { colorMode: 'dark' },
@@ -271,10 +264,10 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages[0]!.requestId,
-          result: { network: 'testnet', account: null },
+          result: { ...initInfo },
         },
       }),
     );
@@ -293,7 +286,7 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages.at(-1)!.requestId,
           result: { colorMode: 'dark' },
@@ -325,10 +318,10 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages[0]!.requestId,
-          result: { network: 'testnet', account: null },
+          result: { ...initInfo },
         },
       }),
     );
@@ -344,7 +337,7 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages.at(-1)!.requestId,
           result: { colorMode: 'system' },
@@ -352,35 +345,15 @@ describe('MilonWalletProvider initialization', () => {
       }),
     );
 
-    await expect(update).rejects.toThrow('colorMode must be "light" or "dark".');
+    await expect(update).rejects.toThrow('Invalid wallet response.');
     expect(container.style.background).toBe(backgroundBeforeUpdate);
-    provider.destroy();
-  });
-
-  it('sends the default public network range when INIT network is omitted', async () => {
-    const provider = new MilonWalletProvider({
-      walletUrl: 'https://wallet.example/iframe',
-      app: { title: 'Demo dapp' },
-    });
-    const iframe = document.querySelector('iframe') as HTMLIFrameElement;
-    const messages: WalletRequestMessage[] = [];
-    iframe.contentWindow!.postMessage = ((message: WalletRequestMessage) => {
-      messages.push(message);
-    }) as Window['postMessage'];
-
-    iframe.dispatchEvent(new Event('load'));
-    await Promise.resolve();
-    expect(messages[0]).toMatchObject({
-      method: 'INIT',
-      params: { network: ['mainnet', 'testnet'] },
-    });
     provider.destroy();
   });
 
   it('uses a single in-flight init operation', async () => {
     const provider = createProvider();
     const init = provider.init();
-    const assertion = expect(init).rejects.toThrow('Provider destroyed.');
+    const assertion = expect(init).rejects.toThrow('Wallet session closed.');
 
     expect(init).toBe(provider.init());
     provider.destroy();
@@ -397,14 +370,14 @@ describe('MilonWalletProvider initialization', () => {
     iframe.dispatchEvent(new Event('load'));
     await Promise.resolve();
     dispatchWalletResponse(iframe, messages[0]!.requestId, {
-      result: { network: 'testnet', account: null },
+      result: { ...initInfo },
     });
     await flushPromises();
     expect(messages.map((message) => message.method)).toEqual(['INIT', 'OPEN']);
     expect(iframe.style.display).toBe('none');
 
     dispatchWalletResponse(iframe, messages[1]!.requestId, { result: {} });
-    await expect(open).resolves.toEqual({ network: 'testnet', account: null });
+    await expect(open).resolves.toEqual({ ...initInfo });
     expect(iframe.style.display).toBe('block');
 
     provider.close();
@@ -423,7 +396,7 @@ describe('MilonWalletProvider initialization', () => {
     iframe.dispatchEvent(new Event('load'));
     await Promise.resolve();
     dispatchWalletResponse(iframe, messages[0]!.requestId, {
-      result: { network: 'testnet', account: null },
+      result: { ...initInfo },
     });
     await flushPromises();
 
@@ -431,7 +404,7 @@ describe('MilonWalletProvider initialization', () => {
     expect(iframe.style.display).toBe('none');
 
     dispatchWalletEvent(iframe, 'OPEN');
-    await expect(open).resolves.toEqual({ network: 'testnet', account: null });
+    await expect(open).resolves.toEqual({ ...initInfo });
     expect(iframe.style.display).toBe('block');
     provider.destroy();
   });
@@ -445,7 +418,7 @@ describe('MilonWalletProvider initialization', () => {
     iframe.dispatchEvent(new Event('load'));
     await Promise.resolve();
     dispatchWalletResponse(iframe, messages[0]!.requestId, {
-      result: { network: 'testnet', account: null },
+      result: { ...initInfo },
     });
     await flushPromises();
 
@@ -469,7 +442,7 @@ describe('MilonWalletProvider initialization', () => {
     iframe.dispatchEvent(new Event('load'));
     await Promise.resolve();
     dispatchWalletResponse(iframe, messages[0]!.requestId, {
-      result: { network: 'testnet', account: null },
+      result: { ...initInfo },
     });
     await flushPromises();
 
@@ -486,7 +459,7 @@ describe('MilonWalletProvider initialization', () => {
     expect(retryMessage.method).toBe('OPEN');
 
     dispatchWalletResponse(iframe, retryMessage.requestId, { result: {} });
-    await expect(retryOpen).resolves.toEqual({ network: 'testnet', account: null });
+    await expect(retryOpen).resolves.toEqual({ ...initInfo });
     expect(iframe.style.display).toBe('block');
     provider.destroy();
   });
@@ -505,10 +478,10 @@ describe('MilonWalletProvider initialization', () => {
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: messages[0]!.requestId,
-          result: { network: 'testnet', account: null },
+          result: { ...initInfo },
         },
       }),
     );
@@ -523,8 +496,8 @@ describe('MilonWalletProvider initialization', () => {
     const openMessage = messages.find((message) => message.method === 'OPEN')!;
     dispatchWalletResponse(iframe, openMessage.requestId, { result: {} });
     await expect(Promise.all([firstOpen, secondOpen])).resolves.toEqual([
-      { network: 'testnet', account: null },
-      { network: 'testnet', account: null },
+      { ...initInfo },
+      { ...initInfo },
     ]);
     provider.close();
     provider.close();
@@ -547,7 +520,7 @@ describe('MilonWalletProvider initialization', () => {
   it('rejects an in-flight initialization when destroyed', async () => {
     const provider = createProvider();
     const init = provider.init();
-    const assertion = expect(init).rejects.toThrow('Provider destroyed.');
+    const assertion = expect(init).rejects.toThrow('Wallet session closed.');
 
     provider.destroy();
     await assertion;

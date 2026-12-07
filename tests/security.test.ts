@@ -1,12 +1,21 @@
+import { isWebWalletResult } from '../src/protocol.js';
 import { describe, expect, it, vi } from 'vitest';
 
-import { RequestManager } from '../src/request-manager.js';
-import type { WalletEventMessage, WalletRequestMessage } from '../src/protocol.js';
+import { WalletRpcClient } from '@milonlabs/milon-dapp-sdk/rpc';
+import { subscribeIframeMessages } from '../src/iframe-controller.js';
+import {
+  isWalletEventMessage,
+  type WalletEventMessage,
+  type WalletRequestMessage,
+  type WebWalletProtocol,
+} from '../src/protocol.js';
 import { createInitializedProvider } from './provider-test-utils.js';
 
 const walletOrigin = 'https://wallet.example';
 const walletWindow = window;
 const attackerWindow = {} as Window;
+const subscribe = (listener: (message: unknown) => void) =>
+  subscribeIframeMessages(walletOrigin, () => walletWindow, listener);
 
 function messageEvent(options: {
   origin: string;
@@ -23,50 +32,52 @@ describe('wallet message security', () => {
   ] as const)('ignores %s', (_, origin, source) => {
     const sent: WalletRequestMessage[] = [];
     const onEvent = vi.fn();
-    const manager = new RequestManager({
-      send: (message) => sent.push(message),
-      walletOrigin,
-      getWalletWindow: () => walletWindow,
+    const client = new WalletRpcClient<WebWalletProtocol>({
+      isEvent: isWalletEventMessage,
+      isResult: isWebWalletResult,
+      send: (message) => {
+        sent.push(message);
+      },
+      subscribe,
       onEvent,
     });
-    const request = manager.request('GET_ACCOUNT', {});
+    const request = client.request('GET_ACCOUNT');
     const response = {
       channel: 'milon-wallet' as const,
       version: 1 as const,
-      target: 'milon-web3-sdk' as const,
+      target: 'dapp' as const,
       kind: 'response' as const,
       requestId: sent[0]!.requestId,
       result: { address: '0x1' },
     };
 
-    manager.handleMessageEvent(messageEvent({ origin, source, data: response }));
-    expect(manager.pendingRequestCount).toBe(1);
-    manager.destroy();
+    window.dispatchEvent(messageEvent({ origin, source, data: response }));
+    expect(client.pendingRequestCount).toBe(1);
+    client.destroy();
     void request.catch(() => undefined);
     expect(onEvent).not.toHaveBeenCalled();
   });
 
   it('dispatches only valid events from the wallet frame', () => {
     const onEvent = vi.fn();
-    const manager = new RequestManager({
+    const client = new WalletRpcClient<WebWalletProtocol>({
+      isEvent: isWalletEventMessage,
+      isResult: isWebWalletResult,
       send: () => undefined,
-      walletOrigin,
-      getWalletWindow: () => walletWindow,
+      subscribe,
       onEvent,
     });
     const event: WalletEventMessage = {
       channel: 'milon-wallet',
       version: 1,
-      target: 'milon-web3-sdk',
+      target: 'dapp',
       kind: 'event',
       event: 'NETWORK_CHANGED',
-      data: { network: 'testnet' },
+      data: { network: { name: 'testnet', chainId: '2' } },
     };
 
-    manager.handleMessageEvent(
-      messageEvent({ origin: walletOrigin, source: walletWindow, data: event }),
-    );
-    manager.handleMessageEvent(
+    window.dispatchEvent(messageEvent({ origin: walletOrigin, source: walletWindow, data: event }));
+    window.dispatchEvent(
       messageEvent({
         origin: walletOrigin,
         source: walletWindow,
@@ -76,34 +87,38 @@ describe('wallet message security', () => {
 
     expect(onEvent).toHaveBeenCalledTimes(1);
     expect(onEvent).toHaveBeenCalledWith(event);
-    manager.destroy();
+    client.destroy();
   });
 
   it('removes its window listener on destroy', () => {
     const removeEventListener = vi.spyOn(window, 'removeEventListener');
-    const manager = new RequestManager({
+    const client = new WalletRpcClient<WebWalletProtocol>({
+      isEvent: isWalletEventMessage,
+      isResult: isWebWalletResult,
       send: () => undefined,
-      walletOrigin,
-      getWalletWindow: () => walletWindow,
+      subscribe,
     });
 
-    manager.destroy();
+    client.destroy();
     expect(removeEventListener).toHaveBeenCalledWith('message', expect.any(Function));
   });
 
   it('ignores malformed protocol envelopes without settling a request', () => {
     const sent: WalletRequestMessage[] = [];
-    const manager = new RequestManager({
-      send: (message) => sent.push(message),
-      walletOrigin,
-      getWalletWindow: () => walletWindow,
+    const client = new WalletRpcClient<WebWalletProtocol>({
+      isEvent: isWalletEventMessage,
+      isResult: isWebWalletResult,
+      send: (message) => {
+        sent.push(message);
+      },
+      subscribe,
     });
-    const request = manager.request('GET_ACCOUNT', {});
+    const request = client.request('GET_ACCOUNT');
     void request.catch(() => undefined);
     const valid = {
       channel: 'milon-wallet',
       version: 1,
-      target: 'milon-web3-sdk',
+      target: 'dapp',
       kind: 'response',
       requestId: sent[0]!.requestId,
       result: { address: '0x1' },
@@ -114,22 +129,19 @@ describe('wallet message security', () => {
       { ...valid, version: 2 },
       { ...valid, kind: 'event' },
       { ...valid, requestId: '' },
-      { ...valid, error: { code: 'USER_REJECTED', message: 'User rejected the request.' } },
     ]) {
-      manager.handleMessageEvent(
-        messageEvent({ origin: walletOrigin, source: walletWindow, data }),
-      );
+      window.dispatchEvent(messageEvent({ origin: walletOrigin, source: walletWindow, data }));
     }
 
-    expect(manager.pendingRequestCount).toBe(1);
-    manager.destroy();
+    expect(client.pendingRequestCount).toBe(1);
+    client.destroy();
   });
 
   it('always sends with the parsed wallet origin', async () => {
     const { provider, targetOrigins } = await createInitializedProvider();
     const request = provider.getAccount();
     await Promise.resolve();
-    const assertion = expect(request).rejects.toThrow('Provider destroyed.');
+    const assertion = expect(request).rejects.toThrow('Wallet session closed.');
 
     expect(targetOrigins).toEqual(['https://wallet.example', 'https://wallet.example']);
     expect(targetOrigins).not.toContain('*');

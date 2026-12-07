@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { WalletEvent, type WalletEventListener } from '../src/index.js';
 import { createInitializedProvider } from './provider-test-utils.js';
 
-const account = { address: '0x1', name: 'Primary', network: 'testnet' as const };
+const account = { address: '0x1', name: 'Primary' };
 
 describe('wallet events and destruction', () => {
   it('lets wallet OPEN and CLOSE events control iframe visibility', async () => {
@@ -43,11 +43,11 @@ describe('wallet events and destruction', () => {
     const listener = vi.fn();
     provider.on('NETWORK_CHANGED', listener);
 
-    emit('NETWORK_CHANGED', { network: 'devnet' });
+    emit('NETWORK_CHANGED', { network: { name: 'devnet', chainId: '3' } });
     emit('NETWORK_CHANGED', { network: 'unknown' });
 
     expect(listener).toHaveBeenCalledTimes(1);
-    expect(provider.config.network).toEqual(['testnet']);
+    expect(provider.config.networks).toEqual(['testnet']);
     provider.destroy();
   });
 
@@ -99,13 +99,13 @@ describe('wallet events and destruction', () => {
     const { provider, sent, respond } = await createInitializedProvider();
     const request = provider.getAccount();
     await Promise.resolve();
-    const assertion = expect(request).rejects.toThrow('Provider destroyed.');
+    const assertion = expect(request).rejects.toThrow('Wallet session closed.');
 
     provider.destroy();
     await assertion;
     respond(account);
     expect(provider.pendingRequestCount).toBe(0);
-    await expect(provider.getAccount()).rejects.toThrow('Provider destroyed.');
+    await expect(provider.getAccount()).rejects.toThrow('Wallet session closed.');
     expect(() => provider.destroy()).not.toThrow();
     expect(sent.filter((message) => message.method === 'GET_ACCOUNT')).toHaveLength(1);
   });

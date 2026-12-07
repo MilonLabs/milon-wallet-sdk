@@ -1,19 +1,22 @@
+import { WalletError } from '@milonlabs/milon-dapp-sdk';
 import {
   parseProviderConfig,
-  normalizeNetwork,
-  parseNetworkServices,
+  normalizeNetworks,
   type MilonWalletProviderConfig,
   type ParsedProviderConfig,
   type WalletColorMode,
 } from './config.js';
-import { IframeController } from './iframe-controller.js';
-import { RequestManager } from './request-manager.js';
+import { IframeController, subscribeIframeMessages } from './iframe-controller.js';
+import { WalletRpcClient } from '@milonlabs/milon-dapp-sdk/rpc';
 import {
   STORAGE_ACCESS_RESULT_MESSAGE,
-  normalizeMessage,
-  normalizeNonce,
+  isWalletEventMessage,
+  normalizeSignMessage,
+  isNetworkName,
+  isWebWalletResult,
   normalizeSignTransactionOptions,
   normalizeTransactionHex,
+  parseWalletSessionInfo,
 } from './protocol.js';
 import type {
   ConnectedAccount,
@@ -29,28 +32,24 @@ import type {
   SwitchNetworkResult,
   UpdateThemeParams,
   UpdateThemeResult,
-  UpdateNetworksParams,
-  NetworkServiceConfig,
-  WalletNetwork,
-  WalletNetworkInput,
+  WalletNetworkName,
   WalletEventData,
   WalletEventMessage,
   WalletEventName,
   WalletMethodParams,
   WalletMethodResults,
-  WalletRequestMethod,
+  WalletRpcMethod,
+  WalletRequestArgs,
+  WebWalletProtocol,
 } from './protocol.js';
 
-export type WalletEventListener<K extends WalletEventName> = (
-  data: WalletEventData[K],
-) => void;
+export type WalletEventListener<K extends WalletEventName> = (data: WalletEventData[K]) => void;
 
 export const ProviderEvent = {
   INIT: 'INIT',
 } as const;
 
-export type ProviderEventName =
-  (typeof ProviderEvent)[keyof typeof ProviderEvent];
+export type ProviderEventName = (typeof ProviderEvent)[keyof typeof ProviderEvent];
 
 export type ProviderEventData = {
   INIT: InitResult;
@@ -74,10 +73,11 @@ export interface ProviderStatus {
 export class MilonWalletProvider {
   #config: ParsedProviderConfig;
   readonly #iframe: IframeController;
-  #requests: RequestManager | null = null;
+  #requests: WalletRpcClient<WebWalletProtocol> | null = null;
   #initPromise: Promise<InitResult> | null = null;
   #initResult: InitResult | null = null;
-  #initializationRecoveryPromise: Promise<InitResult> | null = null;
+  #stopReloadListener?: () => void;
+  readonly #closeListeners = new Set<(reason: string) => void>();
   #storageAccessStatus: StorageAccessStatus | 'unknown' = 'unknown';
   #storageAccessPromise: Promise<void> | null = null;
   #cancelStorageAccess: (() => void) | null = null;
@@ -97,7 +97,6 @@ export class MilonWalletProvider {
     ACCOUNT_CHANGED: new Set(),
     NETWORK_CHANGED: new Set(),
     COLOR_MODE_CHANGED: new Set(),
-    DISCONNECTED: new Set(),
     STORAGE_ACCESS_CHANGED: new Set(),
   };
 
@@ -105,7 +104,9 @@ export class MilonWalletProvider {
     this.#config = parseProviderConfig(config);
     this.#iframe = new IframeController(this.#config, () => this.#handleUserClose());
     this.#initPromise = this.#initialize();
-    void this.#initPromise.catch(() => undefined);
+    void this.#initPromise.catch((error) =>
+      this.destroy(error instanceof WalletError ? error.code : 'TRANSPORT_ERROR'),
+    );
   }
 
   get config(): ParsedProviderConfig {
@@ -129,7 +130,9 @@ export class MilonWalletProvider {
 
   init(): Promise<InitResult> {
     if (this.#destroyed) {
-      return Promise.reject(new Error('Provider destroyed.'));
+      return Promise.reject(
+        new WalletError({ code: 'SESSION_CLOSED', message: 'Wallet session closed.' }),
+      );
     }
 
     return this.#initPromise!;
@@ -144,14 +147,14 @@ export class MilonWalletProvider {
 
   close(): void {
     this.#assertNotDestroyed();
-    this.#cancelPendingOpen(new Error('Wallet closed.'));
+    this.#cancelPendingOpen(new WalletError({ code: 'USER_REJECTED', message: 'Wallet closed.' }));
     this.#setIframeVisible(false);
     this.#syncWalletWindowVisibility();
   }
 
   async getAccount(): Promise<ConnectedAccount | null> {
     await this.#ensureStorageAccess();
-    return this.#request('GET_ACCOUNT', {});
+    return this.#request('GET_ACCOUNT');
   }
 
   async getPublicKeys(): Promise<PublicKeyInfo[]> {
@@ -170,31 +173,20 @@ export class MilonWalletProvider {
 
   async disconnect(): Promise<DisconnectResult> {
     await this.init();
-    return this.#request('DISCONNECT', {});
+    return this.#request('DISCONNECT');
   }
 
-  async switchNetwork(network: WalletNetwork): Promise<SwitchNetworkResult> {
-    normalizeNetwork(network, 'update');
+  async switchNetwork(network: WalletNetworkName): Promise<SwitchNetworkResult> {
+    if (!isNetworkName(network)) throw new TypeError('Invalid network.');
     await this.init();
     return this.#request('SWITCH_NETWORK', { network });
   }
 
-  async updateNetwork(
-    network: WalletNetworkInput,
-    services: NetworkServiceConfig = {},
-  ): Promise<void> {
-    const normalizedNetwork = normalizeNetwork(network, 'update');
-    const normalizedServices = parseNetworkServices(services);
+  async updateNetworks(networks: readonly WalletNetworkName[]): Promise<void> {
+    const normalized = normalizeNetworks(networks);
     await this.init();
-    await this.#request('UPDATE_NETWORKS', {
-      network: normalizedNetwork,
-      ...normalizedServices,
-    } satisfies UpdateNetworksParams);
-    this.#config = {
-      ...this.#config,
-      network: normalizedNetwork,
-      ...normalizedServices,
-    };
+    await this.#request('UPDATE_NETWORKS', { networks: normalized });
+    this.#config = { ...this.#config, networks: normalized };
   }
 
   async updateTheme(colorMode: WalletColorMode): Promise<UpdateThemeResult> {
@@ -208,32 +200,10 @@ export class MilonWalletProvider {
     return { colorMode: effectiveColorMode };
   }
 
-  async login(params: SignMessageParams): Promise<SignMessageResult> {
-    return this.#signMessageRequest('LOGIN', params);
-  }
-
   async signMessage(params: SignMessageParams): Promise<SignMessageResult> {
-    return this.#signMessageRequest('SIGN_MESSAGE', params);
-  }
-
-  async #signMessageRequest<M extends 'LOGIN' | 'SIGN_MESSAGE'>(
-    method: M,
-    params: SignMessageParams,
-  ): Promise<WalletMethodResults[M]> {
-    const normalizedMessage = normalizeMessage(params.message);
-    const hasNonce = Object.prototype.hasOwnProperty.call(params, 'nonce');
-    const normalizedNonce = normalizeNonce(params.nonce);
-    if (hasNonce && normalizedNonce === undefined) {
-      throw new TypeError('Invalid nonce.');
-    }
+    const normalized = normalizeSignMessage(params);
     await this.#assertConnected();
-    return this.#request<'LOGIN' | 'SIGN_MESSAGE'>(
-      method,
-      {
-        message: normalizedMessage,
-        ...(normalizedNonce === undefined ? {} : { nonce: normalizedNonce }),
-      },
-    );
+    return this.#request('SIGN_MESSAGE', normalized);
   }
 
   async signTransaction(
@@ -243,13 +213,10 @@ export class MilonWalletProvider {
     const normalizedTransactionHex = normalizeTransactionHex(serializedTransactionHex);
     const normalizedOptions = normalizeSignTransactionOptions(options);
     await this.#assertConnected();
-    return this.#request(
-      'SIGN_TRANSACTION',
-      {
-        serializedTransactionHex: normalizedTransactionHex,
-        ...normalizedOptions,
-      },
-    );
+    return this.#request('SIGN_TRANSACTION', {
+      serializedTransactionHex: normalizedTransactionHex,
+      ...normalizedOptions,
+    });
   }
 
   async signAndSubmitTransaction(
@@ -259,29 +226,18 @@ export class MilonWalletProvider {
     const normalizedTransactionHex = normalizeTransactionHex(serializedTransactionHex);
     const normalizedOptions = normalizeSignTransactionOptions(options);
     await this.#assertConnected();
-    return this.#request(
-      'SIGN_AND_SUBMIT_TRANSACTION',
-      {
-        serializedTransactionHex: normalizedTransactionHex,
-        ...normalizedOptions,
-      },
-    );
+    return this.#request('SIGN_AND_SUBMIT_TRANSACTION', {
+      serializedTransactionHex: normalizedTransactionHex,
+      ...normalizedOptions,
+    });
   }
 
-  on<K extends WalletEventName>(
-    event: K,
-    listener: WalletEventListener<K>,
-  ): () => void;
+  on<K extends WalletEventName>(event: K, listener: WalletEventListener<K>): () => void;
 
-  on<K extends ProviderEventName>(
-    event: K,
-    listener: ProviderEventListener<K>,
-  ): () => void;
+  on<K extends ProviderEventName>(event: K, listener: ProviderEventListener<K>): () => void;
   on(
     event: WalletEventName | ProviderEventName,
-    listener:
-      | WalletEventListener<WalletEventName>
-      | ProviderEventListener<ProviderEventName>,
+    listener: WalletEventListener<WalletEventName> | ProviderEventListener<ProviderEventName>,
   ): () => void {
     this.#assertNotDestroyed();
     if (event === ProviderEvent.INIT) {
@@ -301,20 +257,12 @@ export class MilonWalletProvider {
     return () => listeners.delete(walletListener);
   }
 
-  off<K extends WalletEventName>(
-    event: K,
-    listener: WalletEventListener<K>,
-  ): void;
+  off<K extends WalletEventName>(event: K, listener: WalletEventListener<K>): void;
 
-  off<K extends ProviderEventName>(
-    event: K,
-    listener: ProviderEventListener<K>,
-  ): void;
+  off<K extends ProviderEventName>(event: K, listener: ProviderEventListener<K>): void;
   off(
     event: WalletEventName | ProviderEventName,
-    listener:
-      | WalletEventListener<WalletEventName>
-      | ProviderEventListener<ProviderEventName>,
+    listener: WalletEventListener<WalletEventName> | ProviderEventListener<ProviderEventName>,
   ): void {
     if (event === ProviderEvent.INIT) {
       this.#initListeners.delete(listener as ProviderEventListener<'INIT'>);
@@ -327,17 +275,29 @@ export class MilonWalletProvider {
     listeners.delete(listener as WalletEventListener<WalletEventName>);
   }
 
-  destroy(): void {
+  onClose(listener: (reason: string) => void): () => void {
+    this.#assertNotDestroyed();
+    this.#closeListeners.add(listener);
+    return () => this.#closeListeners.delete(listener);
+  }
+
+  destroy(reason = 'SESSION_CLOSED'): void {
     if (this.#destroyed) {
       return;
     }
 
     this.#destroyed = true;
+    this.#ready = false;
+    this.#initResult = null;
+    this.#storageAccessStatus = 'unknown';
+    this.#stopReloadListener?.();
     this.#cancelStorageAccess?.();
     this.#cancelStorageAccess = null;
     this.#cancelIframeLoad?.();
     this.#cancelIframeLoad = null;
-    this.#cancelPendingOpen(new Error('Provider destroyed.'));
+    this.#cancelPendingOpen(
+      new WalletError({ code: 'SESSION_CLOSED', message: 'Wallet session closed.' }),
+    );
     this.#requests?.destroy();
     this.#requests = null;
     this.#iframe.destroy();
@@ -345,6 +305,9 @@ export class MilonWalletProvider {
       listeners.clear();
     }
     this.#initListeners.clear();
+    const listeners = [...this.#closeListeners];
+    this.#closeListeners.clear();
+    for (const listener of listeners) listener(reason);
   }
 
   async #initialize(): Promise<InitResult> {
@@ -357,7 +320,11 @@ export class MilonWalletProvider {
       this.#cancelIframeLoad = null;
     }
     this.#assertNotDestroyed();
-    this.#requests = new RequestManager({
+    const onReload = () => this.destroy('TRANSPORT_ERROR');
+    iframe.addEventListener('load', onReload);
+    this.#stopReloadListener = () => iframe.removeEventListener('load', onReload);
+    this.#requests = new WalletRpcClient<WebWalletProtocol>({
+      isEvent: isWalletEventMessage,
       send: (message) => {
         const walletWindow = this.#iframe.contentWindow;
         if (!walletWindow) {
@@ -365,33 +332,34 @@ export class MilonWalletProvider {
         }
         walletWindow.postMessage(message, this.#config.walletOrigin);
       },
-      walletOrigin: this.#config.walletOrigin,
-      getWalletWindow: () => this.#iframe.contentWindow,
+      subscribe: (listener) =>
+        subscribeIframeMessages(
+          this.#config.walletOrigin,
+          () => this.#iframe.contentWindow,
+          listener,
+        ),
       onEvent: (event) => this.#handleWalletEvent(event),
-      onNotInitialized: async () => {
-        await this.#recoverInitialization();
-      },
+      isResult: isWebWalletResult,
+      onClose: (error) => this.destroy(error.code),
     });
 
-    try {
-      const result = await this.#request('INIT', this.#getInitParams());
-      this.#storeInitResult(result);
-      this.#ready = true;
-      this.#syncWalletWindowVisibility();
-      this.#emitInit(result);
-      return result;
-    } catch (error) {
-      this.#requests.destroy();
-      this.#requests = null;
-      throw error;
+    const snapshot = await this.#request('INIT', this.#getInitParams());
+    const result = { ...parseWalletSessionInfo(snapshot), storageAccess: snapshot.storageAccess };
+    this.#assertNotDestroyed();
+    if (this.#config.networks && !this.#config.networks.includes(result.network.name)) {
+      throw new WalletError({ code: 'INVALID_RESPONSE', message: 'Unexpected wallet network.' });
     }
+    this.#initResult = result;
+    this.#storageAccessStatus = result.storageAccess;
+    this.#ready = true;
+    this.#syncWalletWindowVisibility();
+    this.#emitInit(result);
+    return result;
   }
 
-  #request<M extends WalletRequestMethod>(
+  #request<M extends WalletRpcMethod>(
     method: M,
-    ...args: M extends 'CONNECT' | 'GET_PUBLIC_KEYS'
-      ? []
-      : [params: WalletMethodParams[M]]
+    ...args: WalletRequestArgs<WalletMethodParams, M>
   ): Promise<WalletMethodResults[M]> {
     this.#assertNotDestroyed();
     if (!this.#requests) {
@@ -400,52 +368,15 @@ export class MilonWalletProvider {
     return this.#requests.request(method, ...args);
   }
 
-  #recoverInitialization(): Promise<InitResult> {
-    this.#assertNotDestroyed();
-    if (this.#initializationRecoveryPromise) {
-      return this.#initializationRecoveryPromise;
-    }
-
-    this.#ready = false;
-    const recoveryPromise = this.#request('INIT', this.#getInitParams()).then(
-      (result) => {
-        this.#storeInitResult(result);
-        this.#ready = true;
-        this.#emitInit(result);
-        return result;
-      },
-    );
-    this.#initializationRecoveryPromise = recoveryPromise;
-    recoveryPromise.then(
-      () => {
-        if (this.#initializationRecoveryPromise === recoveryPromise) {
-          this.#initializationRecoveryPromise = null;
-        }
-      },
-      () => {
-        if (this.#initializationRecoveryPromise === recoveryPromise) {
-          this.#initializationRecoveryPromise = null;
-        }
-      },
-    );
-    return recoveryPromise;
-  }
-
   #getInitParams(): WalletMethodParams['INIT'] {
     return {
-      network: this.#config.network,
+      ...(this.#config.networks ? { networks: this.#config.networks } : {}),
       ...(this.#config.rpc === undefined ? {} : { rpc: this.#config.rpc }),
       ...(this.#config.indexer === undefined ? {} : { indexer: this.#config.indexer }),
       ...(this.#config.prover === undefined ? {} : { prover: this.#config.prover }),
       app: this.#config.app,
       ...(this.#config.colorMode === undefined ? {} : { colorMode: this.#config.colorMode }),
     };
-  }
-
-  #storeInitResult(result: InitResult): void {
-    this.#initResult = result;
-    this.#storageAccessStatus =
-      result.storageAccess === 'required' ? 'required' : 'granted';
   }
 
   #emitInit(result: InitResult): void {
@@ -455,9 +386,10 @@ export class MilonWalletProvider {
   }
 
   #ensureStorageAccess(): Promise<void> {
-    console.log('this.#storageAccessStatus: ', this.#storageAccessStatus);
     if (this.#destroyed) {
-      return Promise.reject(new Error('Provider destroyed.'));
+      return Promise.reject(
+        new WalletError({ code: 'SESSION_CLOSED', message: 'Wallet session closed.' }),
+      );
     }
 
     if (this.#storageAccessStatus === 'unknown') {
@@ -470,7 +402,10 @@ export class MilonWalletProvider {
       }
 
       return Promise.reject(
-        new Error('Storage access request is already in progress.'),
+        new WalletError({
+          code: 'WALLET_BUSY',
+          message: 'Storage access request is already in progress.',
+        }),
       );
     }
 
@@ -490,27 +425,20 @@ export class MilonWalletProvider {
           `top=${Math.round(window.screenY + containerBounds.top)}`,
         ].join(',')
       : 'popup=1,width=400,height=600';
-      console.log('popupFeatures: ', popupFeatures);
-    const popup = window.open(
-      accessUrl.toString(),
-      'milon-storage-access',
-      popupFeatures,
-    );
-    console.log('11111111popup: ', popup);
+    const popup = window.open(accessUrl.toString(), 'milon-storage-access', popupFeatures);
     if (!popup) {
-      return Promise.reject(new Error('Storage access popup was blocked.'));
+      return Promise.reject(
+        new WalletError({ code: 'TRANSPORT_ERROR', message: 'Storage access popup was blocked.' }),
+      );
     }
 
     const requestPromise = new Promise<void>((resolve, reject) => {
-      let closeCheckTimer: number | undefined;
       let popupCloseGraceTimer: number | undefined;
       let settled = false;
 
       const cleanup = () => {
         window.removeEventListener('message', handleMessage);
-        if (closeCheckTimer !== undefined) {
-          window.clearInterval(closeCheckTimer);
-        }
+        window.clearInterval(closeCheckTimer);
         if (popupCloseGraceTimer !== undefined) {
           window.clearTimeout(popupCloseGraceTimer);
           popupCloseGraceTimer = undefined;
@@ -536,10 +464,7 @@ export class MilonWalletProvider {
       };
 
       const handleMessage = (event: MessageEvent<unknown>) => {
-        if (
-          event.origin !== this.#config.walletOrigin ||
-          event.source !== popup
-        ) {
+        if (event.origin !== this.#config.walletOrigin || event.source !== popup) {
           return;
         }
 
@@ -557,11 +482,11 @@ export class MilonWalletProvider {
 
         cleanup();
         if (!message.granted) {
-          fail(new Error('Storage access was denied.'));
+          fail(new WalletError({ code: 'USER_REJECTED', message: 'Storage access was denied.' }));
           return;
         }
 
-        void this.#request('RETRY_STORAGE_ACCESS', {})
+        void this.#request('RETRY_STORAGE_ACCESS')
           .then((retryResult) => {
             if (retryResult.storageAccess !== 'granted') {
               // The wallet is waiting for a user-activated retry in the iframe.
@@ -576,18 +501,15 @@ export class MilonWalletProvider {
             succeed();
           })
           .catch((error: unknown) => {
-            fail(
-              error instanceof Error
-                ? error
-                : new Error('Storage access retry failed.'),
-            );
+            fail(error instanceof Error ? error : new Error('Storage access retry failed.'));
           });
       };
 
-      this.#cancelStorageAccess = () => fail(new Error('Provider destroyed.'));
+      this.#cancelStorageAccess = () =>
+        fail(new WalletError({ code: 'SESSION_CLOSED', message: 'Wallet session closed.' }));
       this.#completeStorageAccess = succeed;
       window.addEventListener('message', handleMessage);
-      closeCheckTimer = window.setInterval(() => {
+      const closeCheckTimer = window.setInterval(() => {
         if (!popup.closed || popupCloseGraceTimer !== undefined) {
           return;
         }
@@ -595,13 +517,14 @@ export class MilonWalletProvider {
         // The authorization page may send the success message just before it closes itself.
         popupCloseGraceTimer = window.setTimeout(() => {
           popupCloseGraceTimer = undefined;
-          fail(new Error('Storage access popup was closed.'));
+          fail(
+            new WalletError({ code: 'USER_REJECTED', message: 'Storage access popup was closed.' }),
+          );
         }, 250);
       }, 250);
     });
 
-    let trackedPromise: Promise<void>;
-    trackedPromise = requestPromise.finally(() => {
+    const trackedPromise = requestPromise.finally(() => {
       if (this.#storageAccessPromise === trackedPromise) {
         this.#storageAccessPromise = null;
       }
@@ -637,7 +560,7 @@ export class MilonWalletProvider {
     };
     this.#pendingOpen = pendingOpen;
 
-    void this.#request('OPEN', {}).then(
+    void this.#request('OPEN').then(
       () => this.#confirmOpen(pendingOpen),
       (error: unknown) => this.#failOpen(pendingOpen, error),
     );
@@ -647,7 +570,7 @@ export class MilonWalletProvider {
   async #assertConnected(): Promise<void> {
     const account = await this.getAccount();
     if (!account) {
-      throw new Error('Wallet not connected.');
+      throw new WalletError({ code: 'NOT_CONNECTED', message: 'Wallet not connected.' });
     }
   }
 
@@ -681,9 +604,7 @@ export class MilonWalletProvider {
     this.#pendingOpen = null;
     this.#notifiedWalletWindowVisible = false;
     this.#setIframeVisible(false);
-    pendingOpen.reject(
-      error instanceof Error ? error : new Error('Wallet open failed.'),
-    );
+    pendingOpen.reject(error instanceof Error ? error : new Error('Wallet open failed.'));
   }
 
   #cancelPendingOpen(error: Error): void {
@@ -706,7 +627,7 @@ export class MilonWalletProvider {
 
     this.#notifiedWalletWindowVisible = this.#iframeVisible;
     const method = this.#iframeVisible ? 'OPEN' : 'CLOSE';
-    void this.#request(method, {}).catch(() => undefined);
+    void this.#request(method).catch(() => undefined);
   }
 
   #handleUserClose(): void {
@@ -715,9 +636,13 @@ export class MilonWalletProvider {
     }
 
     this.#setIframeVisible(false);
-    this.#cancelPendingOpen(new Error('User closed wallet.'));
+    this.#cancelPendingOpen(
+      new WalletError({ code: 'USER_REJECTED', message: 'User closed wallet.' }),
+    );
     this.#cancelStorageAccess?.();
-    this.#requests?.rejectAllPending(new Error('User closed wallet.'));
+    this.#requests?.rejectAllPending(
+      new WalletError({ code: 'USER_REJECTED', message: 'User closed wallet.' }),
+    );
     this.#syncWalletWindowVisibility();
   }
 
@@ -730,7 +655,9 @@ export class MilonWalletProvider {
         this.#setIframeVisible(true);
       }
     } else if (event.event === 'CLOSE') {
-      this.#cancelPendingOpen(new Error('Wallet closed.'));
+      this.#cancelPendingOpen(
+        new WalletError({ code: 'USER_REJECTED', message: 'Wallet closed.' }),
+      );
       this.#notifiedWalletWindowVisible = false;
       this.#setIframeVisible(false);
     } else if (event.event === 'COLOR_MODE_CHANGED') {
@@ -745,9 +672,7 @@ export class MilonWalletProvider {
       }
     }
 
-    const listeners = this.#listeners[event.event] as Set<
-      WalletEventListener<typeof event.event>
-    >;
+    const listeners = this.#listeners[event.event] as Set<WalletEventListener<typeof event.event>>;
     for (const listener of listeners) {
       listener(event.data);
     }
@@ -755,7 +680,7 @@ export class MilonWalletProvider {
 
   #assertNotDestroyed(): void {
     if (this.#destroyed) {
-      throw new Error('Provider destroyed.');
+      throw new WalletError({ code: 'SESSION_CLOSED', message: 'Wallet session closed.' });
     }
   }
 }
@@ -786,13 +711,20 @@ function waitForIframeLoad(iframe: HTMLIFrameElement): {
       settle(resolve);
     };
     const onError = () => {
-      settle(() => reject(new Error('Wallet iframe failed to load.')));
+      settle(() =>
+        reject(
+          new WalletError({ code: 'TRANSPORT_ERROR', message: 'Wallet iframe failed to load.' }),
+        ),
+      );
     };
     const cleanup = () => {
       iframe.removeEventListener('load', onLoad);
       iframe.removeEventListener('error', onError);
     };
-    cancel = () => settle(() => reject(new Error('Provider destroyed.')));
+    cancel = () =>
+      settle(() =>
+        reject(new WalletError({ code: 'SESSION_CLOSED', message: 'Wallet session closed.' })),
+      );
     iframe.addEventListener('load', onLoad, { once: true });
     iframe.addEventListener('error', onError, { once: true });
   });

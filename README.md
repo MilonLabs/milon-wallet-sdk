@@ -1,144 +1,284 @@
-# Milon Wallet SDK
+# Milon Web Wallet SDK
 
-`@milonlabs/milon-wallet-sdk` connects browser DApps to Milon Wallet for account access, message signing, and transaction signing and submission. Users select their account and approve requests in the wallet. This release supports `devnet`.
+`@milonlabs/milon-wallet-sdk` integrates Milon Web Wallet, including its iframe, storage access, and window lifecycle. The standalone `@milonlabs/milon-dapp-sdk` package handles wallet discovery and sessions.
 
-## Install
+## Installation
 
-Once the package is available on npm, install it in your DApp:
+Once the package is published to the public npm registry, install it in your DApp project.
 
 ```bash
-npm install @milonlabs/milon-wallet-sdk
-# or
-pnpm add @milonlabs/milon-wallet-sdk
+pnpm add @milonlabs/milon-dapp-sdk @milonlabs/milon-wallet-sdk
 ```
 
-The SDK ships as ECMAScript modules with TypeScript declarations. Create the provider in the browser, where the DOM is available. In a server-rendered app, create it after the component mounts on the client.
+The SDK ships as ECMAScript modules (ESM) with TypeScript declarations. The web wallet connector uses the browser DOM when selected.
 
-## 1. Create a provider
+Before release, you can install `.tgz` packages built from both SDK repositories. See [Build from source](#build-from-source).
+
+## Discover the web wallet automatically
+
+Import `MilonDAppProvider` from `@milonlabs/milon-dapp-sdk` and import `@milonlabs/milon-wallet-sdk` in the browser to announce Milon Web Wallet. Either package can be imported first, and the web wallet package can also load after the provider starts. Render the `subscribeWallets()` list and call `selectWallet(id).request('CONNECT')` when the user chooses a wallet. The connector loads `https://wallet.milonlabs.com/` after selection.
+
+```ts
+import '@milonlabs/milon-wallet-sdk';
+import { MilonDAppProvider } from '@milonlabs/milon-dapp-sdk';
+
+const sdk = new MilonDAppProvider({
+  app: { title: 'Example DApp' },
+  networks: ['devnet'],
+});
+
+sdk.subscribeWallets(renderWalletOptions);
+
+function connectToWallet(walletId: string) {
+  return sdk.selectWallet(walletId).request('CONNECT');
+}
+```
+
+The optional `networks` and `chainIds` filters apply locally to signing. Check `sdk.supportsNetwork(network)` after initialization and each network change. To set startup preferences for the embedded wallet, supply `networks` directly to `createWebWalletConnector`.
+
+Call `sdk.destroy()` on page unload.
+
+Importing `@milonlabs/milon-wallet-sdk` also augments `@milonlabs/milon-dapp-sdk` session types with web wallet extensions. After `await session.init()`, check `capabilities.extensions` (which advertises `['OPEN', 'UPDATE_THEME']`) to call `session.request('OPEN')` or `session.request('UPDATE_THEME', { colorMode })`, and listen for `OPEN`, `CLOSE`, `COLOR_MODE_CHANGED`, and `STORAGE_ACCESS_CHANGED` in `session.subscribe(...)`.
+
+### Custom wallet deployment
+
+Any browser import from `@milonlabs/milon-wallet-sdk`—including named imports such as `import { createWebWalletConnector } from '@milonlabs/milon-wallet-sdk'`—still announces the default `milon-web` wallet (`https://wallet.milonlabs.com/`).
+
+To replace the default endpoint with a custom or local deployment, pass `createWebWalletConnector({ walletUrl })` in the provider's `wallets` array and keep the default `id` (`'milon-web'`). `MilonDAppProvider` prioritizes explicit `wallets` entries over discovered announcements with the same ID. If you specify a different `id`, both the custom connector and the default `milon-web` wallet will appear in the wallet list.
+
+```ts
+import { MilonDAppProvider } from '@milonlabs/milon-dapp-sdk';
+import { createWebWalletConnector } from '@milonlabs/milon-wallet-sdk';
+
+const sdk = new MilonDAppProvider({
+  app: { title: 'Example DApp' },
+  wallets: [
+    createWebWalletConnector({
+      walletUrl: 'https://wallet.example/',
+    }),
+  ],
+});
+```
+
+[Common DApp protocol](https://github.com/MilonLabs/milon-dapp-sdk/blob/main/docs/dapp-protocol.md)
+
+## Web wallet provider
+
+Use `MilonWalletProvider` directly when your DApp needs web-specific window and theme controls.
+
+Add a connect button and a status area to your page.
+
+```html
+<button id="connect-wallet" type="button">Connect wallet</button>
+<output id="wallet-status" aria-live="polite"></output>
+```
+
+Create the provider in your frontend entry point and initiate the connection when the user clicks the button. The current wallet code enables Devnet. Set `walletUrl` to your wallet deployment's HTTPS URL.
 
 ```ts
 import { MilonWalletProvider } from '@milonlabs/milon-wallet-sdk';
 
+const connectButton = document.querySelector<HTMLButtonElement>('#connect-wallet');
+const walletStatus = document.querySelector<HTMLOutputElement>('#wallet-status');
+
+if (!connectButton || !walletStatus) {
+  throw new Error('Wallet controls are missing.');
+}
+
 const provider = new MilonWalletProvider({
-  walletUrl: 'https://wallet.milonlabs.com/',
-  network: ['devnet'],
+  walletUrl: 'https://wallet.example/',
+  networks: ['devnet'],
   app: { title: 'Example DApp' },
 });
-```
 
-Use an absolute HTTPS `walletUrl` and set `network` to `['devnet']`. The SDK creates the wallet iframe, initializes it when it loads, and sends messages to the wallet's exact origin. If your DApp previously created the iframe or sent wallet messages directly, use the provider to manage both.
+connectButton.addEventListener('click', async () => {
+  connectButton.disabled = true;
+  walletStatus.value = 'Waiting for wallet...';
 
-Set `app.title` to the name users should see in the wallet. The SDK discovers the icon from the page's `<link rel="icon">`, with `/favicon.ico` as a fallback. You can pass a parent element as `container` or set the initial `colorMode` to `'light'` or `'dark'`.
-
-## 2. Enable connection after wallet initialization
-
-Start with **Connect Wallet** disabled. Once `init()` resolves or `ProviderEvent.INIT` fires, enable the button and call `connect()` from its click handler. To read the current account automatically, call `getAccount()` only if `res.storageAccess === 'granted'`.
-
-```ts
-import { ProviderEvent } from '@milonlabs/milon-wallet-sdk';
-
-// Alternatively, await provider.init() to get the initialization result.
-const stopInit = provider.on(ProviderEvent.INIT, (res) => {
-  const connectButton = document.querySelector<HTMLButtonElement>('#connect-wallet');
-  if (connectButton) connectButton.disabled = false;
-
-  if (res.storageAccess === 'granted') {
-    void provider.getAccount().then(console.log, console.error);
+  try {
+    const { address } = await provider.connect();
+    walletStatus.value = `Connected: ${address}`;
+  } catch (error) {
+    walletStatus.value = error instanceof Error ? error.message : 'Connection failed.';
+  } finally {
+    connectButton.disabled = false;
   }
 });
 ```
 
-| Method | Use |
+`connect()` reuses an account that has already authorized the current origin, which consists of the scheme, host, and port. On the first connection, the user selects an account and confirms in the wallet. Call `provider.destroy()` when the page or component is torn down to remove the wallet window and listeners and reject pending requests.
+
+## Configuration
+
+The constructor accepts a `MilonWalletProviderConfig` object.
+
+| Field | Description |
 | --- | --- |
-| `init()` | Wait for wallet initialization. Returns the active network, current account if available, and storage access status. |
-| `getStatus()` | Read the current initialization and storage access state. |
-| `getAccount()` | After initialization and storage access are confirmed, read the connected account or `null`. |
-| `getPublicKeys()` | Read the connected account's public keys as `{ curve, publicKeyHex }` entries. |
-| `open()` / `close()` | Show or hide the wallet window. |
-| `disconnect()` | Revoke this DApp's connection. |
-| `destroy()` | Remove the wallet iframe and listeners and reject pending requests. |
+| `walletUrl` | Required. An absolute HTTPS URL for the wallet, without embedded credentials. The SDK sends messages to this URL's origin. |
+| `app.title` | Required, 1–100 characters after trimming. |
+| `app.icon` | Optional HTTPS icon URL. |
+| `networks` | Optional, non-empty list of web wallet network preferences. Omit it to use wallet defaults. |
+| `rpc`, `indexer`, `prover` | Optional endpoints for the node, indexer, and prover used by the current DApp session. The SDK checks that each value is a string and passes it to the wallet. |
+| `colorMode` | Optional. Set `light` or `dark` as the wallet's initial theme. |
+| `container` | Optional. The parent `HTMLElement` for the wallet window. Defaults to `document.body`. |
 
-## 3. Sign a message or authenticate a user
+If you omit `app.icon`, the SDK takes the app icon from the page's first usable `<link rel="icon">` and falls back to `/favicon.ico` on the same site. The wallet displays the icon and identifies requests by the DApp's actual origin.
 
-Use `signMessage()` for general message signing and `login()` to show a sign-in confirmation in the wallet. Both require a connected account.
+## Connection and lifecycle
+
+Initialization returns `network: { name, chainId }`, `account`, `capabilities` and `storageAccess`. The supported network list in `capabilities.networks` is optional.
+
+| Method | Returns | Purpose |
+| --- | --- | --- |
+| `init()` | `Promise<InitResult>` | Wait for the initial handshake to complete. |
+| `getStatus()` | `ProviderStatus` | Read the current `ready` and `storageAccess` values. |
+| `getAccount()` | `Promise<ConnectedAccount \| null>` | Look up the current account. Returns `null` when the DApp is disconnected. |
+| `getPublicKeys()` | `Promise<PublicKeyInfo[]>` | Look up the connected account's public keys. Rejects with `NOT_CONNECTED` when the DApp is disconnected. |
+| `connect()` | `Promise<ConnectedAccount>` | Get an authorized account or open the wallet's connection confirmation screen. |
+| `disconnect()` | `Promise<DisconnectResult>` | Revoke the current DApp's wallet connection and return `{ disconnected: true }`. |
+| `open()` | `Promise<InitResult>` | Open the wallet window. Use this for a dedicated **Open wallet** button. |
+| `close()` | `void` | Hide the wallet window while keeping the connection available. |
+| `destroy()` | `void` | Remove the wallet window and listeners and reject pending requests. Create a new provider to use the wallet again. |
+
+`ConnectedAccount` contains `{ address, name? }`. `PublicKeyInfo` contains `{ curve, publicKeyHex }`, with the public key encoded as lowercase hexadecimal without a `0x` prefix. Read `provider.config` for the normalized configuration and `provider.pendingRequestCount` for the number of wallet requests awaiting a response.
+
+### Storage access
+
+`storageAccess` is `unknown` before initialization and either `granted` or `required` after the handshake. Even when `provider.ready` is `true`, the wallet may still need storage permission. When access is `required`, methods such as `open()` and `connect()` open a permission popup. Trigger these calls from a user's click. The SDK resumes the original request once the wallet obtains access.
+
+### Wallet window
+
+On desktop, users can drag the wallet by its title bar, and the position is saved for the current site. At viewport widths of 640px or less, the wallet appears as a full-width bottom panel. For interactive requests, the window appears when the wallet has prepared the confirmation screen. The wallet may keep the result screen open after a request succeeds.
+
+Use `close()` to hide the window. When the user clicks the SDK window's close button, pending requests reject with a `User closed wallet.` error. The SDK waits for wallet responses without a timeout.
+
+## Networks and theme
+
+| Method | Returns | Purpose |
+| --- | --- | --- |
+| `updateNetworks(networks)` | `Promise<void>` | Change the allowed network list. Keep the current network in the list. |
+| `switchNetwork(network)` | `Promise<SwitchNetworkResult>` | Ask the wallet to switch the current session's network. The wallet handles the switch and any required confirmation, then returns the active network. |
+| `updateTheme(colorMode)` | `Promise<UpdateThemeResult>` | Request a theme update. Use the returned `colorMode` as the effective theme, since the wallet can apply a saved user preference. |
+
+```ts
+await provider.updateNetworks(['devnet']);
+const { network } = await provider.switchNetwork('devnet');
+const { colorMode } = await provider.updateTheme('dark');
+```
+
+## Message signing and login
+
+Use `signMessage` with `purpose: 'message'` for ordinary messages. Login requires `purpose: 'login'` and a nonempty nonce. Both return `SignMessageResult`.
 
 ```ts
 const signedMessage = await provider.signMessage({
-  message: 'Confirm your request in Example DApp',
+  purpose: 'message',
+  message: 'Hello from Example DApp',
 });
-
-async function signLoginChallenge(message: string, nonce: string) {
-  await provider.connect();
-  return provider.login({ message, nonce });
-}
 ```
 
-Pass a non-empty `message` of at most 4,096 UTF-8 bytes. An optional `nonce` can contain up to 256 UTF-8 bytes. The result contains `address`, `curve`, `publicKeyHex`, `signatureHex`, `message`, `nonce`, and `fullMessage`.
-
-For login, issue a short-lived, single-use challenge on your server. Verify the signature over the exact `fullMessage` returned by the wallet. Check the expected DApp origin, `devnet`, message, and nonce encoded in that text, and verify that the signing key belongs to the account being authenticated. Consume the challenge before creating a session.
-
-## 4. Sign or submit a transaction
-
-For instructions on building and serializing a Devnet transaction, see the [milon-sdk-js documentation](https://github.com/MilonLabs/milon-sdk-js#readme). The SDK accepts a non-empty hexadecimal string with an even number of digits and an optional `0x` prefix. The wallet parses the transaction and shows the approval screen.
-
-| Method | Result |
-| --- | --- |
-| `signTransaction(serializedTransactionHex, options?)` | Returns `{ serializedTransactionHex }` containing the signed transaction. The DApp decides when to submit it. |
-| `signAndSubmitTransaction(serializedTransactionHex, options?)` | Signs and submits the transaction in the wallet, then returns `{ txHash }`. |
-
-Choose one method for a given transaction, depending on who will submit it.
+For login, obtain a short-lived, single-use challenge from your server. Pass its `message` and `nonce` to the following function from the login button's click handler.
 
 ```ts
-async function signTransaction(serializedTransactionHex: string) {
-  const { serializedTransactionHex: signedHex } =
-    await provider.signTransaction(serializedTransactionHex, {
-      instructionIndexes: [0],
-      includePayer: true,
-    });
-  return signedHex;
-}
-
-async function submitTransaction(serializedTransactionHex: string) {
-  const { txHash } =
-    await provider.signAndSubmitTransaction(serializedTransactionHex);
-  return txHash;
+async function signLoginChallenge(message: string, nonce: string) {
+  await provider.connect();
+  return provider.signMessage({ purpose: 'login', message, nonce });
 }
 ```
 
-Use `txHash` to check the transaction status on-chain before retrying an uncertain submission.
+Send the signature result to your server. Verify the signature against the original `fullMessage` returned by the wallet. Check the origin, network, message, and nonce encoded in that text, and confirm that the signing key belongs to the account being authenticated. Consume the challenge before creating an application session.
 
-Both methods accept these optional signing fields:
+- `message` must be a non-empty string of at most 4,096 bytes in UTF-8.
+- For ordinary messages, `nonce` is optional. When provided, it must be a string of at most 256 bytes in UTF-8. An empty string is passed through as provided.
+- The result contains `address`, `curve`, `publicKeyHex`, `signatureHex`, `message`, `nonce`, and `fullMessage`, the exact text that was signed. See the [message signing protocol](https://github.com/MilonLabs/milon-dapp-sdk/blob/main/docs/dapp-protocol.md#message-signing) for its format.
 
-| Field | Purpose |
+## Transaction signing and submission
+
+See the [Milon JavaScript SDK guide](https://github.com/MilonLabs/milon-sdk-js#readme) for instructions on building and serializing Devnet transactions.
+
+After connecting the wallet, pass the DApp's serialized transaction as a non-empty, even-length hexadecimal string. The string can have a `0x` prefix. The wallet parses the transaction and shows the confirmation screen.
+
+| Method | Returns | Purpose |
+| --- | --- | --- |
+| `signTransaction(serializedTransactionHex, options?)` | `Promise<SignTransactionResult>` | Get the signed `serializedTransactionHex`. |
+| `signAndSubmitTransaction(serializedTransactionHex, options?)` | `Promise<SignAndSubmitTransactionResult>` | Wait for on-chain confirmation of execution (`confirmed`) or proposal creation (`proposed`). |
+
+```ts
+async function submitTransaction(serializedTransactionHex: string) {
+  const result = await provider.signAndSubmitTransaction(serializedTransactionHex);
+  if (result.status === 'proposed') {
+    // Save these values together with the original chain ID.
+    const { accountAddress, proposalHash, txHash } = result;
+    console.log('Proposal created', accountAddress, proposalHash, txHash);
+  }
+  return result;
+}
+```
+
+The web wallet waits for confirmation. When signing weight falls short, it can ask the user to create a proposal. For `proposed`, `txHash` identifies the creation transaction. Query GetVote on the original chain with the multisig account address and proposal hash. Voting can authorize execution. Check the execution receipt before reporting success.
+
+Both methods accept `SignTransactionOptions`.
+
+| Field | Description |
 | --- | --- |
-| `instructionIndexes` | Zero-based instruction indexes to authorize, from `0` through `62`. The signing example authorizes only instruction `0`. |
-| `includePayer` | Whether to authorize the gas payer. |
-| `authBit` | An unsigned 64-bit authorization bitmap as a decimal string or a hexadecimal string with a `0x` prefix. It takes precedence over `instructionIndexes` and `includePayer`. |
-| `publicKeyHex` | Select a signing key from the connected account. If omitted, the wallet uses its default key. |
+| `authBit` | An unsigned 64-bit authorization bitmap, expressed as a decimal string or a hexadecimal string with a `0x` prefix. |
+| `instructionIndexes` | The transaction instruction indexes to authorize, expressed as an array of integers from `0` through `61`. |
+| `includePayer` | Whether to include authorization for the gas payer. |
+| `publicKeyHex` | Optional signing public key. The wallet finds the matching key in the connected account or selects available signers when this field is omitted. |
 
-When no authorization scope is specified, the wallet uses its default scope. Pass only the transaction and supported signing options. The wallet determines the account and produces its own transaction summary and fee display.
+The SDK converts `instructionIndexes` and `includePayer` into a single `authBit` before transmission. An explicit `authBit` takes precedence. Omit all three to authorize every instruction and the payer by default.
 
-## 5. Listen for events and clean up
+## Events
+
+Use `on(event, listener)` to subscribe to events. Call the returned function to unsubscribe, or pass the same callback to `off(event, listener)`.
 
 ```ts
 import { WalletEvent } from '@milonlabs/milon-wallet-sdk';
 
-const stopAccount = provider.on(WalletEvent.ACCOUNT_CHANGED, (account) => {
-  console.log(account);
+const unsubscribe = provider.on(WalletEvent.ACCOUNT_CHANGED, (account) => {
+  console.log(account?.address ?? 'Wallet disconnected.');
 });
 
-function disposeWallet() {
-  stopInit();
-  stopAccount();
-  provider.destroy();
+// Call when the subscriber unmounts.
+unsubscribe();
+```
+
+| Event | Callback data |
+| --- | --- |
+| `ProviderEvent.INIT` | `InitResult`. If initialization has finished, new subscribers immediately receive the latest result. |
+| `WalletEvent.OPEN`, `WalletEvent.CLOSE` | `{}`. The wallet signals that the window should show or hide. |
+| `WalletEvent.ACCOUNT_CHANGED` | The authorized account, or `null` when access ends. The session stays open. |
+| `WalletEvent.NETWORK_CHANGED` | `{ network: WalletNetwork }`. |
+| `WalletEvent.COLOR_MODE_CHANGED` | `{ colorMode: 'light' \| 'dark' }`. |
+| `WalletEvent.STORAGE_ACCESS_CHANGED` | `{ storageAccess: 'granted' \| 'required' }`. |
+
+Import configuration, event, parameter, and result types from `@milonlabs/milon-wallet-sdk`.
+
+## Error handling
+
+Wallet protocol errors are thrown as `WalletError`. Use its `code` to handle specific errors. Local failures such as invalid input, a closed window, or a blocked popup are reported as `Error` or `TypeError`.
+
+```ts
+import { WalletError } from '@milonlabs/milon-wallet-sdk';
+
+async function connectWallet() {
+  try {
+    return await provider.connect();
+  } catch (error) {
+    if (error instanceof WalletError && error.code === 'USER_REJECTED') {
+      return null;
+    }
+    throw error;
+  }
 }
 ```
 
-Call `disposeWallet()` when the page or component is torn down. Use `WalletEvent.OPEN` and `WalletEvent.CLOSE` to track wallet visibility.
-
-## 6. Handle errors and pending requests
-
-Wallet protocol errors are reported as `MilonWalletError`. Use `error.code` to decide how the DApp should respond.
+| Error or symptom | What to do |
+| --- | --- |
+| `USER_REJECTED` or `User closed wallet.` | End the current operation and re-enable the button. |
+| `Wallet not connected.` or `NOT_CONNECTED` | Ask the user to connect with `connect()`, then retry the original operation. |
+| `Storage access popup was blocked.` | Allow popups for the current site and retry from a user's click. |
+| `init()` keeps waiting | Check the wallet URL and network connectivity. If the DApp uses a Content Security Policy (CSP) to restrict frames, confirm that its frame policy, such as `frame-src`, permits the wallet's origin. |
 
 | Error code | What to do |
 | --- | --- |
@@ -149,10 +289,36 @@ Wallet protocol errors are reported as `MilonWalletError`. Use `error.code` to d
 | `TRANSACTION_NETWORK_MISMATCH` | Build the transaction for Devnet and check that the wallet is on Devnet. |
 | `SUBMIT_FAILED` | If the submission outcome is unclear, check on-chain before retrying. |
 
-For the full list, see [`WalletRpcErrorCode`](./src/protocol.ts#L320-L337). If the browser blocks the storage access popup, allow popups for the DApp and retry from a user action.
+See the full list of [wallet protocol error codes](https://github.com/MilonLabs/milon-dapp-sdk/blob/main/src/protocol.ts).
 
-Wallet requests have no automatic SDK timeout. A pending request may still be waiting for user confirmation. Avoid issuing a duplicate transaction while the original request is pending.
+## Security boundaries
 
-## Devnet demo
+- The SDK sends `postMessage` messages to the configured HTTPS wallet origin. It checks the origin, iframe window, protocol identifiers, and message format of incoming responses and events.
+- The wallet manages accounts and signing keys, handles user authorization, and parses and displays transactions. DApps integrate through the SDK's public parameters and results.
+- The browser and wallet deployment determine embedding and storage access policies. Configure a wallet URL that you trust.
 
-Use the [connection demo](./examples/connect-demo/README.md) to connect to Milon Wallet and try message signing.
+## Build from source
+
+From the parent directory of `milon-wallet-sdk`, clone the DApp SDK into the directory used by the local package link.
+
+```sh
+git clone https://github.com/MilonLabs/milon-dapp-sdk.git milon-dapp-sdk
+```
+
+Local checks and tests use the common SDK source. Generate the common SDK's `dist` before building this package. The project uses Node.js 24 for development verification.
+
+```bash
+pnpm install
+pnpm check
+pnpm test
+pnpm build
+```
+
+After building, run `pnpm pack` in each SDK repository. To try the split before release, install both archives in the DApp with `pnpm add <path-to-common-sdk.tgz> <path-to-web-wallet-sdk.tgz>`.
+
+### Further reading
+
+- [DApp protocol](https://github.com/MilonLabs/milon-dapp-sdk/blob/main/docs/dapp-protocol.md)
+- [Local connection demo](./examples/connect-demo/README.md)
+
+This package uses the [Apache License 2.0](./LICENSE).

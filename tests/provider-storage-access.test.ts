@@ -1,3 +1,4 @@
+import { initInfo } from './provider-test-utils.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MilonWalletProvider } from '../src/provider.js';
@@ -11,11 +12,7 @@ const flushPromises = async () => {
   }
 };
 
-function sendResponse(
-  iframe: HTMLIFrameElement,
-  request: WalletRequestMessage,
-  result: unknown,
-): void {
+function sendResponse(iframe: HTMLIFrameElement, request: WalletRequestMessage, result: unknown): void {
   window.dispatchEvent(
     new MessageEvent('message', {
       origin: walletOrigin,
@@ -23,7 +20,7 @@ function sendResponse(
       data: {
         channel: 'milon-wallet',
         version: 1,
-        target: 'milon-web3-sdk',
+        target: 'dapp',
         kind: 'response',
         requestId: request.requestId,
         result,
@@ -32,11 +29,7 @@ function sendResponse(
   );
 }
 
-function sendPopupMessage(
-  popup: Window,
-  origin: string,
-  granted: boolean,
-): void {
+function sendPopupMessage(popup: Window, origin: string, granted: boolean): void {
   window.dispatchEvent(
     new MessageEvent('message', {
       origin,
@@ -49,11 +42,7 @@ function sendPopupMessage(
   );
 }
 
-function sendWalletEvent(
-  iframe: HTMLIFrameElement,
-  event: string,
-  data: unknown,
-): void {
+function sendWalletEvent(iframe: HTMLIFrameElement, event: string, data: unknown): void {
   window.dispatchEvent(
     new MessageEvent('message', {
       origin: walletOrigin,
@@ -61,7 +50,7 @@ function sendWalletEvent(
       data: {
         channel: 'milon-wallet',
         version: 1,
-        target: 'milon-web3-sdk',
+        target: 'dapp',
         kind: 'event',
         event,
         data,
@@ -73,7 +62,7 @@ function sendWalletEvent(
 function createProvider(): MilonWalletProvider {
   return new MilonWalletProvider({
     walletUrl: `${walletOrigin}/iframe`,
-    network: 'testnet',
+    networks: ['testnet'],
     app: { title: 'Demo dapp' },
   });
 }
@@ -91,14 +80,13 @@ describe('provider storage access', () => {
     iframe.dispatchEvent(new Event('load'));
     await flushPromises();
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     await provider.init();
 
     const theme = provider.updateTheme('dark');
-    const networks = provider.updateNetwork(['testnet', 'mainnet']);
+    const networks = provider.updateNetworks(['testnet', 'mainnet']);
     const network = provider.switchNetwork('testnet');
     await flushPromises();
 
@@ -106,16 +94,16 @@ describe('provider storage access', () => {
     expect(iframe.style.display).toBe('none');
     expect(sent.slice(1).map(({ method, params }) => ({ method, params }))).toEqual([
       { method: 'UPDATE_THEME', params: { colorMode: 'dark' } },
-      { method: 'UPDATE_NETWORKS', params: { network: ['testnet', 'mainnet'] } },
+      { method: 'UPDATE_NETWORKS', params: { networks: ['testnet', 'mainnet'] } },
       { method: 'SWITCH_NETWORK', params: { network: 'testnet' } },
     ]);
     sendResponse(iframe, sent[1]!, { colorMode: 'dark' });
     sendResponse(iframe, sent[2]!, {});
-    sendResponse(iframe, sent[3]!, { network: 'testnet' });
+    sendResponse(iframe, sent[3]!, { network: { name: 'testnet', chainId: '2' } });
     await expect(Promise.all([theme, networks, network])).resolves.toEqual([
       { colorMode: 'dark' },
       undefined,
-      { network: 'testnet' },
+      { network: { name: 'testnet', chainId: '2' } },
     ]);
     provider.destroy();
   });
@@ -135,8 +123,7 @@ describe('provider storage access', () => {
     expect(sent.map((message) => message.method)).toEqual(['INIT']);
 
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     await flushPromises();
@@ -163,8 +150,7 @@ describe('provider storage access', () => {
     await flushPromises();
 
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     await flushPromises();
@@ -184,10 +170,7 @@ describe('provider storage access', () => {
 
     sendPopupMessage(popup, walletOrigin, true);
     await flushPromises();
-    expect(sent.map((message) => message.method)).toEqual([
-      'INIT',
-      'RETRY_STORAGE_ACCESS',
-    ]);
+    expect(sent.map((message) => message.method)).toEqual(['INIT', 'RETRY_STORAGE_ACCESS']);
 
     sendResponse(iframe, sent[1]!, { storageAccess: 'granted' });
     await flushPromises();
@@ -219,8 +202,7 @@ describe('provider storage access', () => {
     iframe.dispatchEvent(new Event('load'));
     await flushPromises();
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     await flushPromises();
@@ -232,10 +214,7 @@ describe('provider storage access', () => {
 
     expect(iframe.style.display).toBe('block');
     expect(accountRequest).toBeInstanceOf(Promise);
-    expect(sent.map((message) => message.method)).toEqual([
-      'INIT',
-      'RETRY_STORAGE_ACCESS',
-    ]);
+    expect(sent.map((message) => message.method)).toEqual(['INIT', 'RETRY_STORAGE_ACCESS']);
 
     sendWalletEvent(iframe, 'STORAGE_ACCESS_CHANGED', {
       storageAccess: 'granted',
@@ -273,8 +252,7 @@ describe('provider storage access', () => {
       iframe.dispatchEvent(new Event('load'));
       await flushPromises();
       sendResponse(iframe, sent[0]!, {
-        network: 'testnet',
-        account: null,
+        ...initInfo,
         storageAccess: 'required',
       });
       await flushPromises();
@@ -284,10 +262,7 @@ describe('provider storage access', () => {
       sendPopupMessage(popup, walletOrigin, true);
       await flushPromises();
 
-      expect(sent.map((message) => message.method)).toEqual([
-        'INIT',
-        'RETRY_STORAGE_ACCESS',
-      ]);
+      expect(sent.map((message) => message.method)).toEqual(['INIT', 'RETRY_STORAGE_ACCESS']);
 
       sendResponse(iframe, sent[1]!, { storageAccess: 'granted' });
       await flushPromises();
@@ -313,8 +288,7 @@ describe('provider storage access', () => {
     iframe.dispatchEvent(new Event('load'));
     await flushPromises();
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     await flushPromises();
@@ -345,15 +319,12 @@ describe('provider storage access', () => {
     iframe.dispatchEvent(new Event('load'));
     await flushPromises();
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     await flushPromises();
 
-    await expect(secondRequest).rejects.toThrow(
-      'Storage access request is already in progress.',
-    );
+    await expect(secondRequest).rejects.toThrow('Storage access request is already in progress.');
     sendPopupMessage(popup, walletOrigin, false);
     await expect(firstRequest).rejects.toThrow('Storage access was denied.');
 
@@ -382,8 +353,7 @@ describe('provider storage access', () => {
     iframe.dispatchEvent(new Event('load'));
     await flushPromises();
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
     await flushPromises();
@@ -406,11 +376,7 @@ describe('provider storage access', () => {
 
     expect(secondSettled).toBe(false);
     expect(open).toHaveBeenCalledOnce();
-    expect(sent.map((message) => message.method)).toEqual([
-      'INIT',
-      'GET_ACCOUNT',
-      'GET_ACCOUNT',
-    ]);
+    expect(sent.map((message) => message.method)).toEqual(['INIT', 'GET_ACCOUNT', 'GET_ACCOUNT']);
 
     sendResponse(iframe, sent[1]!, null);
     sendResponse(iframe, sent[2]!, null);
@@ -432,14 +398,11 @@ describe('provider storage access', () => {
     iframe.dispatchEvent(new Event('load'));
     await flushPromises();
     sendResponse(iframe, sent[0]!, {
-      network: 'testnet',
-      account: null,
+      ...initInfo,
       storageAccess: 'required',
     });
 
-    await expect(accountRequest).rejects.toThrow(
-      'Storage access popup was blocked.',
-    );
+    await expect(accountRequest).rejects.toThrow('Storage access popup was blocked.');
     expect(sent.map((message) => message.method)).toEqual(['INIT']);
     provider.destroy();
   });

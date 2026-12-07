@@ -1,3 +1,5 @@
+import './register-default-wallet.js';
+
 export {
   parseProviderConfig,
   type MilonWalletProviderConfig,
@@ -13,19 +15,24 @@ export {
   type ProviderEventName,
   type ProviderStatus,
 } from './provider.js';
-export { MilonWalletError } from './errors.js';
+export { WalletError } from '@milonlabs/milon-dapp-sdk';
+export {
+  createWebWalletConnector,
+  WEB_WALLET_EXTENSIONS,
+  type WebWalletConnectorConfig,
+} from './web-wallet-connector.js';
 export {
   WALLET_CHANNEL,
   WALLET_PROTOCOL_VERSION,
-  MILON_MESSAGE_TARGET,
-  MILON_WALLET_TARGET,
+  DAPP_MESSAGE_TARGET,
+  WALLET_MESSAGE_TARGET,
   STORAGE_ACCESS_RESULT_MESSAGE,
   WalletEvent,
-  isWalletEvent,
-  isWalletResponse,
+  isWalletEventMessage,
+  isWalletResponseMessage,
   type ConnectedAccount,
   type DisconnectResult,
-  type InitParams,
+  type WalletInitParams,
   type InitResult,
   type PublicKeyInfo,
   type SignAndSubmitTransactionParams,
@@ -50,11 +57,12 @@ export {
   type WalletMethodResults,
   type NetworkServiceConfig,
   type WalletNetwork,
-  type WalletNetworkInput,
+  type WalletNetworkName,
+  type WalletCapabilities,
   type WalletRequestMessage,
-  type WalletRequestMethod,
+  type WalletRpcMethod,
   type WalletResponseMessage,
   type WalletRpcError,
   type WalletRpcErrorCode,
-  type WalletRpcErrorDetails,
+  type WalletSessionInfo,
 } from './protocol.js';

@@ -1,16 +1,12 @@
 {
   "name": "@milonlabs/milon-wallet-sdk",
-  "version": "0.1.1",
-  "description": "Browser SDK for connecting dapps to Milon Wallet.",
+  "version": "1.0.0",
+  "description": "Milon Web Wallet integration and browser wallet connector.",
   "type": "module",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/MilonLabs/milon-wallet-sdk.git"
-  },
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/"
-  },
+  "sideEffects": [
+    "./dist/index.js",
+    "./dist/register-default-wallet.js"
+  ],
   "files": [
     "dist"
   ],
@@ -41,5 +37,16 @@
     "jsdom": "^29.1.1",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10"
+  },
+  "dependencies": {
+    "@milonlabs/milon-dapp-sdk": "^1.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MilonLabs/milon-wallet-sdk.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

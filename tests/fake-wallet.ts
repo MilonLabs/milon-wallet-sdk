@@ -21,7 +21,7 @@ export class FakeWallet {
     this.dispatch({
       channel: 'milon-wallet',
       version: 1,
-      target: 'milon-web3-sdk',
+      target: 'dapp',
       kind: 'response',
       requestId,
       result,
@@ -32,7 +32,7 @@ export class FakeWallet {
     this.dispatch({
       channel: 'milon-wallet',
       version: 1,
-      target: 'milon-web3-sdk',
+      target: 'dapp',
       kind: 'response',
       requestId,
       error,

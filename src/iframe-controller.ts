@@ -416,3 +416,17 @@ function parseInsetValue(value: string, index: number): number | null {
           : values;
   return parsePixelValue(expandedValues[index] ?? '');
 }
+
+export function subscribeIframeMessages(
+  walletOrigin: string,
+  getWalletWindow: () => Window | null,
+  onMessage: (message: unknown) => void,
+): () => void {
+  const listener = (event: MessageEvent<unknown>) => {
+    if (event.origin !== walletOrigin) return;
+    const walletWindow = getWalletWindow();
+    if (walletWindow && event.source === walletWindow) onMessage(event.data);
+  };
+  window.addEventListener('message', listener);
+  return () => window.removeEventListener('message', listener);
+}

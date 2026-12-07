@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { normalizeNetwork, parseProviderConfig } from '../src/config.js';
+import { normalizeNetworks, parseProviderConfig } from '../src/config.js';
 import { MilonWalletProvider } from '../src/provider.js';
 
 const validConfig = {
   walletUrl: 'https://wallet.example/iframe',
-  network: ['mainnet', 'testnet'] as const,
+  networks: ['mainnet', 'testnet'] as const,
   rpc: 'not interpreted by SDK',
   indexer: 'also opaque',
   prover: 'passthrough only',
@@ -15,48 +15,33 @@ const validConfig = {
 };
 
 describe('network normalization', () => {
-  it('uses mainnet and testnet by default for INIT', () => {
-    expect(
-      parseProviderConfig({
-        walletUrl: validConfig.walletUrl,
-        app: validConfig.app,
-      }).network,
-    ).toEqual(['mainnet', 'testnet']);
-  });
-
-  it('normalizes a single network to an array', () => {
-    expect(normalizeNetwork('devnet', 'init')).toEqual(['devnet']);
+  it('requires a network array', () => {
+    expect(() => normalizeNetworks(undefined)).toThrow();
+    expect(() => normalizeNetworks('devnet')).toThrow();
   });
 
   it('deduplicates repeated networks while keeping first order', () => {
-    expect(normalizeNetwork(['testnet', 'mainnet', 'testnet'], 'init')).toEqual([
-      'testnet',
-      'mainnet',
-    ]);
+    expect(normalizeNetworks(['testnet', 'mainnet', 'testnet'])).toEqual(['testnet', 'mainnet']);
   });
 
   it.each([
-    [[], 'Invalid network parameter.'],
-    [['local'], 'Invalid network parameter.'],
-    [['mainnet', 'local'], 'Invalid network parameter.'],
+    [[], 'Expected a non-empty networks array.'],
+    [['local'], 'Expected a non-empty networks array.'],
+    [['mainnet', 'local'], 'Expected a non-empty networks array.'],
   ])('rejects invalid or empty network input', (network, message) => {
-    expect(() => normalizeNetwork(network, 'init')).toThrow(message);
+    expect(() => normalizeNetworks(network)).toThrow(message);
   });
 
   it('rejects missing or empty network during dynamic updates', () => {
-    expect(() => normalizeNetwork(undefined, 'update')).toThrow(
-      'Invalid network parameter.',
-    );
-    expect(() => normalizeNetwork([], 'update')).toThrow(
-      'Invalid network parameter.',
-    );
+    expect(() => normalizeNetworks(undefined)).toThrow('Expected a non-empty networks array.');
+    expect(() => normalizeNetworks([])).toThrow('Expected a non-empty networks array.');
   });
 });
 
 describe('parseProviderConfig', () => {
   it('keeps optional service strings opaque', () => {
     expect(parseProviderConfig(validConfig)).toMatchObject({
-      network: ['mainnet', 'testnet'],
+      networks: ['mainnet', 'testnet'],
       rpc: validConfig.rpc,
       indexer: validConfig.indexer,
       prover: validConfig.prover,
@@ -68,10 +53,10 @@ describe('parseProviderConfig', () => {
     expect(
       parseProviderConfig({
         walletUrl: validConfig.walletUrl,
-        network: ['custom', 'devnet'],
+        networks: ['custom', 'devnet'],
         rpc: 'not a URL',
         app: validConfig.app,
-      }).network,
+      }).networks,
     ).toEqual(['custom', 'devnet']);
   });
 
@@ -81,11 +66,7 @@ describe('parseProviderConfig', () => {
       { ...validConfig, walletUrl: 'http://wallet.example' },
       'walletUrl must use HTTPS.',
     ],
-    [
-      'invalid rpc type',
-      { ...validConfig, rpc: 1 },
-      'rpc must be a string.',
-    ],
+    ['invalid rpc type', { ...validConfig, rpc: 1 }, 'rpc must be a string.'],
     [
       'title that is too long',
       { ...validConfig, app: { title: 'x'.repeat(101) } },
@@ -95,13 +76,8 @@ describe('parseProviderConfig', () => {
     expect(() => parseProviderConfig(config as never)).toThrow(message);
   });
 
-  it('falls back to the current hostname for an empty title', () => {
-    expect(
-      parseProviderConfig({
-        ...validConfig,
-        app: { ...validConfig.app, title: '  ' },
-      }).app.title,
-    ).toBe(window.location.hostname);
+  it('rejects a blank title', () => {
+    expect(() => parseProviderConfig({ ...validConfig, app: { title: ' ' } })).toThrow();
   });
 
   it('derives a relative favicon URL from the current document', () => {
@@ -111,18 +87,14 @@ describe('parseProviderConfig', () => {
     document.head.append(link);
 
     try {
-      expect(parseProviderConfig(validConfig).app.icon).toBe(
-        'http://localhost:3000/assets/dapp.svg',
-      );
+      expect(parseProviderConfig(validConfig).app.icon).toBe('https://localhost:3000/assets/dapp.svg');
     } finally {
       link.remove();
     }
   });
 
   it('falls back to the site favicon when the document has no icon link', () => {
-    expect(parseProviderConfig(validConfig).app.icon).toBe(
-      'http://localhost:3000/favicon.ico',
-    );
+    expect(parseProviderConfig(validConfig).app.icon).toBe('https://localhost:3000/favicon.ico');
   });
 
   it('ignores unsupported icon URLs and uses the site favicon fallback', () => {
@@ -132,9 +104,7 @@ describe('parseProviderConfig', () => {
     document.head.append(link);
 
     try {
-      expect(parseProviderConfig(validConfig).app.icon).toBe(
-        'http://localhost:3000/favicon.ico',
-      );
+      expect(parseProviderConfig(validConfig).app.icon).toBe('https://localhost:3000/favicon.ico');
     } finally {
       link.remove();
     }

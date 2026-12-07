@@ -15,17 +15,14 @@ export async function createInitializedProvider(
 ): Promise<ProviderHarness> {
   const provider = new MilonWalletProvider({
     walletUrl: 'https://wallet.example/iframe',
-    network: 'testnet',
+    networks: ['testnet'],
     app: { title: 'Demo dapp' },
   });
   const init = provider.init();
   const iframe = document.querySelector('iframe') as HTMLIFrameElement;
   const sent: WalletRequestMessage[] = [];
   const targetOrigins: string[] = [];
-  iframe.contentWindow!.postMessage = ((
-    message: WalletRequestMessage,
-    targetOrigin: string,
-  ) => {
+  iframe.contentWindow!.postMessage = ((message: WalletRequestMessage, targetOrigin: string) => {
     sent.push(message);
     targetOrigins.push(targetOrigin);
   }) as Window['postMessage'];
@@ -40,7 +37,7 @@ export async function createInitializedProvider(
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'response',
           requestId: sent[index]!.requestId,
           result,
@@ -56,7 +53,7 @@ export async function createInitializedProvider(
         data: {
           channel: 'milon-wallet',
           version: 1,
-          target: 'milon-web3-sdk',
+          target: 'dapp',
           kind: 'event',
           event,
           data,
@@ -65,7 +62,26 @@ export async function createInitializedProvider(
     );
   };
 
-  respond({ network: 'testnet', account: null, ...(storageAccess && { storageAccess }) }, 0);
+  respond({ ...initInfo, storageAccess: storageAccess ?? 'granted' }, 0);
   await init;
   return { provider, iframe, sent, targetOrigins, respond, emit };
 }
+
+export const initInfo = {
+  network: { name: 'testnet', chainId: '2' },
+  capabilities: {
+    methods: [
+      'CONNECT',
+      'GET_ACCOUNT',
+      'DISCONNECT',
+      'GET_PUBLIC_KEYS',
+      'SWITCH_NETWORK',
+      'SIGN_MESSAGE',
+      'SIGN_TRANSACTION',
+      'SIGN_AND_SUBMIT_TRANSACTION',
+    ],
+    networks: ['testnet', 'mainnet'],
+  },
+  account: null,
+  storageAccess: 'granted',
+} as const;

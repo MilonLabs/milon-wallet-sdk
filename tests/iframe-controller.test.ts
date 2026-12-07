@@ -5,7 +5,7 @@ import { IframeController } from '../src/iframe-controller.js';
 
 const config = parseProviderConfig({
   walletUrl: 'https://wallet.example/iframe',
-  network: 'testnet',
+  networks: ['testnet'],
   app: { title: 'Demo dapp' },
 });
 
@@ -94,12 +94,8 @@ describe('IframeController', () => {
     const iframe = controller.mount();
     const handle = iframe.parentElement!.firstElementChild!;
 
-    handle.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }),
-    );
-    document.dispatchEvent(
-      new MouseEvent('pointermove', { clientX: -1_000, clientY: -1_000 }),
-    );
+    handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent('pointermove', { clientX: -1_000, clientY: -1_000 }));
     document.dispatchEvent(new MouseEvent('pointerup'));
 
     expect(iframe.parentElement!.style.left).toBe('0px');
@@ -113,17 +109,13 @@ describe('IframeController', () => {
     const controller = new IframeController(config, onClose);
     const iframe = controller.mount();
     const container = iframe.parentElement!;
-    const closeButton = container.querySelector<HTMLButtonElement>(
-      '[data-milon-wallet-close="true"]',
-    )!;
+    const closeButton = container.querySelector<HTMLButtonElement>('[data-milon-wallet-close="true"]')!;
 
     closeButton.dispatchEvent(
       new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }),
     );
     closeButton.click();
-    document.dispatchEvent(
-      new MouseEvent('pointermove', { clientX: -1_000, clientY: -1_000 }),
-    );
+    document.dispatchEvent(new MouseEvent('pointermove', { clientX: -1_000, clientY: -1_000 }));
 
     expect(onClose).toHaveBeenCalledOnce();
     expect(container.style.left).not.toBe('0px');
@@ -137,12 +129,8 @@ describe('IframeController', () => {
     const container = iframe.parentElement!;
     const handle = container.firstElementChild!;
 
-    handle.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }),
-    );
-    document.dispatchEvent(
-      new MouseEvent('pointermove', { clientX: 100, clientY: 100 }),
-    );
+    handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(new MouseEvent('pointermove', { clientX: 100, clientY: 100 }));
 
     expect(container.style.left).toBe('0px');
     expect(container.style.bottom).toBe('0px');
@@ -166,19 +154,13 @@ describe('IframeController', () => {
     expect(getComputedStyle(iframe).display).toBe('none');
   });
 
-  it('sets the required sandbox without top-level navigation permissions', () => {
+  it('sets the required sandbox without navigation permissions', () => {
     const controller = new IframeController(config);
     const iframe = controller.mount();
 
     expect(iframe.title).toBe('Milon Wallet');
     expect(iframe.getAttribute('sandbox')).toBe(
-      [
-        'allow-scripts',
-        'allow-forms',
-        'allow-same-origin',
-        'allow-storage-access-by-user-activation',
-        'allow-popups',
-      ].join(' '),
+      'allow-scripts allow-forms allow-same-origin allow-storage-access-by-user-activation allow-popups',
     );
     expect(iframe.getAttribute('sandbox')).not.toContain('allow-top-navigation');
     expect(controller.contentWindow).toBe(iframe.contentWindow);

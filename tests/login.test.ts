@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createInitializedProvider } from './provider-test-utils.js';
 
 describe('login', () => {
-  it('sends LOGIN with shared sign-message params and returns the signature', async () => {
+  it('sends the login purpose with shared sign-message params and returns the signature', async () => {
     const { provider, sent, respond } = await createInitializedProvider();
     const signature = {
       address: '0x1',
@@ -15,15 +15,15 @@ describe('login', () => {
       fullMessage: 'milon.wallet.message.v1.example',
     };
 
-    const request = provider.login({ message: 'hello', nonce: 'nonce-1' });
+    const request = provider.signMessage({ purpose: 'login', message: 'hello', nonce: 'nonce-1' });
     await Promise.resolve();
     expect(sent.at(-1)?.method).toBe('GET_ACCOUNT');
-    respond({ address: '0x1', name: 'Primary', network: 'testnet' });
+    respond({ address: '0x1', name: 'Primary' });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(sent.at(-1)).toMatchObject({
-      method: 'LOGIN',
-      params: { message: 'hello', nonce: 'nonce-1' },
+      method: 'SIGN_MESSAGE',
+      params: { purpose: 'login', message: 'hello', nonce: 'nonce-1' },
     });
     respond(signature);
     await expect(request).resolves.toEqual(signature);
@@ -33,16 +33,18 @@ describe('login', () => {
   it('uses the shared message and nonce validation', async () => {
     const { provider } = await createInitializedProvider();
 
-    await expect(provider.login({ message: '' })).rejects.toThrow('Invalid message.');
+    await expect(provider.signMessage({ purpose: 'login', message: '', nonce: 'n' })).rejects.toThrow(
+      'Invalid message.',
+    );
     await expect(
-      provider.login({ message: 'hello', nonce: 'a'.repeat(257) }),
+      provider.signMessage({ purpose: 'login', message: 'hello', nonce: 'a'.repeat(257) }),
     ).rejects.toThrow('Invalid nonce.');
     provider.destroy();
   });
 
   it('requires an existing connected account before opening the login request', async () => {
     const { provider, sent, respond } = await createInitializedProvider();
-    const request = provider.login({ message: 'hello' });
+    const request = provider.signMessage({ purpose: 'login', message: 'hello', nonce: 'n' });
 
     await Promise.resolve();
     respond(null);

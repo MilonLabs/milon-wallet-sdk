@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createInitializedProvider } from './provider-test-utils.js';
 
-const account = { address: '0x1', name: 'Primary', network: 'testnet' as const };
+const account = { address: '0x1', name: 'Primary' };
 
 describe('wallet connection and network APIs', () => {
   it('returns an existing account without opening the iframe or requesting connect', async () => {
@@ -10,7 +10,7 @@ describe('wallet connection and network APIs', () => {
 
     const connect = provider.connect();
     await Promise.resolve();
-    expect(sent.at(-1)).toMatchObject({ method: 'GET_ACCOUNT', params: {} });
+    expect(sent.at(-1)).toMatchObject({ method: 'GET_ACCOUNT' });
     expect(iframe.style.display).toBe('none');
     respond(account);
 
@@ -104,51 +104,47 @@ describe('wallet connection and network APIs', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     const secondRequest = sent.at(-1)!;
     expect(secondRequest.method).toBe('CONNECT');
-    const displayWhilePending = iframe.style.display;
+    const hiddenWhilePending = iframe.style.display === 'none';
 
-    window.dispatchEvent(new MessageEvent('message', {
-      origin: 'https://wallet.example',
-      source: iframe.contentWindow,
-      data: {
-        channel: 'milon-wallet',
-        version: 1,
-        target: 'milon-web3-sdk',
-        kind: 'response',
-        requestId: secondRequest.requestId,
-        error: { code: 'INTERNAL_ERROR', message: 'Wallet internal error.' },
-      },
-    }));
-    await expect(second).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
-    const displayAfterRejection = iframe.style.display;
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://wallet.example',
+        source: iframe.contentWindow,
+        data: {
+          channel: 'milon-wallet',
+          version: 1,
+          target: 'dapp',
+          kind: 'response',
+          requestId: secondRequest.requestId,
+          error: { code: 'WALLET_BUSY', message: 'Wallet is busy.' },
+        },
+      }),
+    );
+    await expect(second).rejects.toMatchObject({ code: 'WALLET_BUSY' });
+    const hiddenAfterRejection = iframe.style.display === 'none';
     respond(account, firstConnectIndex);
     await expect(first).resolves.toEqual(account);
     provider.destroy();
 
-    expect(displayWhilePending).toBe('block');
-    expect(displayAfterRejection).toBe('block');
+    expect(hiddenWhilePending).toBe(false);
+    expect(hiddenAfterRejection).toBe(false);
   });
 
   it('updates the declared network range with normalized arrays', async () => {
     const { provider, sent, respond } = await createInitializedProvider();
 
-    const update = provider.updateNetwork(
-      ['testnet', 'mainnet', 'testnet'],
-      { rpc: 'opaque rpc', indexer: 'opaque indexer', prover: 'opaque prover' },
-    );
+    const update = provider.updateNetworks(['testnet', 'mainnet', 'testnet']);
     await Promise.resolve();
     expect(sent.at(-1)).toMatchObject({
       method: 'UPDATE_NETWORKS',
       params: {
-        network: ['testnet', 'mainnet'],
-        rpc: 'opaque rpc',
-        indexer: 'opaque indexer',
-        prover: 'opaque prover',
+        networks: ['testnet', 'mainnet'],
       },
     });
     respond({});
     await expect(update).resolves.toBeUndefined();
-    expect(provider.config.network).toEqual(['testnet', 'mainnet']);
-    expect(provider.config.rpc).toBe('opaque rpc');
+    expect(provider.config.networks).toEqual(['testnet', 'mainnet']);
+
     provider.destroy();
   });
 
@@ -161,9 +157,9 @@ describe('wallet connection and network APIs', () => {
       method: 'SWITCH_NETWORK',
       params: { network: 'mainnet' },
     });
-    respond({ network: 'mainnet' });
-    await expect(request).resolves.toEqual({ network: 'mainnet' });
-    expect(provider.config.network).toEqual(['testnet']);
+    respond({ network: { name: 'mainnet', chainId: '1' } });
+    await expect(request).resolves.toEqual({ network: { name: 'mainnet', chainId: '1' } });
+    expect(provider.config.networks).toEqual(['testnet']);
     provider.destroy();
   });
 
@@ -200,12 +196,10 @@ describe('wallet connection and network APIs', () => {
   it('does not default missing or empty networks during dynamic updates', async () => {
     const { provider, sent } = await createInitializedProvider();
 
-    await expect(provider.updateNetwork(undefined as never)).rejects.toThrow(
-      'Invalid network parameter.',
+    await expect(provider.updateNetworks(undefined as never)).rejects.toThrow(
+      'Expected a non-empty networks array.',
     );
-    await expect(provider.updateNetwork([])).rejects.toThrow(
-      'Invalid network parameter.',
-    );
+    await expect(provider.updateNetworks([])).rejects.toThrow('Expected a non-empty networks array.');
     expect(sent.at(-1)).not.toMatchObject({ method: 'UPDATE_NETWORKS' });
     provider.destroy();
   });
