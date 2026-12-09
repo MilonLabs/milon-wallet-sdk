@@ -160,7 +160,7 @@ describe('IframeController', () => {
 
     expect(iframe.title).toBe('Milon Wallet');
     expect(iframe.getAttribute('sandbox')).toBe(
-      'allow-scripts allow-forms allow-same-origin allow-storage-access-by-user-activation allow-popups',
+      'allow-scripts allow-forms allow-same-origin allow-storage-access-by-user-activation allow-popups allow-popups-to-escape-sandbox allow-downloads',
     );
     expect(iframe.getAttribute('sandbox')).not.toContain('allow-top-navigation');
     expect(controller.contentWindow).toBe(iframe.contentWindow);

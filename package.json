@@ -1,6 +1,6 @@
 {
   "name": "@milonlabs/milon-wallet-sdk",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Milon Web Wallet integration and browser wallet connector.",
   "type": "module",
   "sideEffects": [

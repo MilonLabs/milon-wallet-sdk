@@ -120,6 +120,8 @@ export class IframeController {
         'allow-same-origin',
         'allow-storage-access-by-user-activation',
         'allow-popups',
+        'allow-popups-to-escape-sandbox',
+        'allow-downloads',
       ].join(' '),
     );
     iframe.setAttribute(
